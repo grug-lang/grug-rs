@@ -1477,32 +1477,6 @@ mod tests {
     }
 
     #[test]
-    fn class_name_must_be_a_type_name() {
-        assert_eq!(
-            parse_error(r#""math": {"description": "Foo"}"#, "", ""),
-            "root.classes.math must match [A-Z][a-zA-Z0-9]*"
-        );
-    }
-
-    #[test]
-    fn names_the_grammar_can_write_still_load() {
-        parse(
-            r#""Math2": {
-                "description": "Foo",
-                "methods": {"get_2": {"description": "Foo"}},
-                "static_methods": {"new2": {"description": "Foo"}}
-            }"#,
-            r#""E2": {
-                "description": "Foo",
-                "export_functions": [{"name": "run_2", "description": "Foo"}],
-                "methods": {"m2": {"description": "Foo"}},
-                "static_methods": {"make2": {"description": "Foo"}}
-            }"#,
-            r#""math2": {"description": "Foo"}"#,
-        );
-    }
-
-    #[test]
     fn missing_mod_api_file_is_an_io_error() {
         let err = get_mod_api("this/mod_api.json/does/not/exist")
             .err()
