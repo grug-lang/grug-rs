@@ -27,7 +27,10 @@
 //! function, labels stay in the first column, and one blank line separates two
 //! blocks. A call writes only the callee's name and its arguments, since a
 //! local function's name always starts with `_` and a host function's never
-//! does; `host` and `helper` are keywords of a definition, not of a call.
+//! does; `host` and `helper` are keywords of a definition, not of a call. A
+//! call whose value is discarded is that name and its arguments alone, and one
+//! that keeps its value also has the `t<number>: <type> =` prefix, which is the
+//! only thing that tells them apart because there is no call keyword.
 //!
 //! A type annotation is one of `number`, `bool`, `string`, `id` and `void`,
 //! which are the runtime's storage classes rather than the names the source
@@ -344,8 +347,10 @@ impl<'a> Emitter<'a> {
     /// holds its value. `pos` is the position of the statement that owns the
     /// expression, so every instruction of one statement shares one
     /// annotation; a call's own instruction uses the call site instead. A call
-    /// that returns nothing emits `call ...` and returns an empty string, which
-    /// only a statement position can use.
+    /// that returns nothing emits the callee and its arguments alone and
+    /// returns an empty string, which only a statement position can use: the
+    /// missing `t<number>: <type> =` prefix is what distinguishes it from a
+    /// call whose value is kept, since `.grir` has no call keyword.
     fn expr(&mut self, expr: &Expr<'_>, pos: SourceSpan) -> String {
         let ty = *expr
             .result_type
@@ -456,7 +461,7 @@ impl<'a> Emitter<'a> {
                 }
                 let arguments = operands.join(", ");
                 if ty == Type::Void {
-                    self.instr(&format!("call {}({})", callee, arguments), *name_span);
+                    self.instr(&format!("{}({})", callee, arguments), *name_span);
                     String::new()
                 } else {
                     let temp = self.new_temp();
