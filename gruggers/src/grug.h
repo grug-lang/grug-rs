@@ -413,6 +413,16 @@ struct grug_compile_settings {
 // Compiles a single file from the mods directory
 grug_file_id grug_compile_file(struct grug_state* gst, const char* path, struct grug_compile_settings settings);
 
+// Converts a grug source buffer into the canonical typed text IR (`grir`).
+//
+// `path` is relative to the mods directory, exactly like grug_compile_file's,
+// since the file name names the entity type whose on functions the file is
+// checked against. `grug_text` is the file's source, and the output is null
+// terminated in a buffer that must hold the IR plus its null byte. Returns
+// true when the file does not compile, in which case grug_get_error reports
+// why, and false when the IR was written.
+bool grug_to_grir(struct grug_state* gst, char const* path, char const* grug_text, char* output_grir, size_t output_grir_len);
+
 // compiles all files in the mods directory and returns the file info for them
 // the returned grug_files only exists until the next call to grug_update
 struct grug_files grug_compile_all_files(struct grug_state* gst, struct grug_compile_settings settings);

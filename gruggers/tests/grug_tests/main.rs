@@ -269,6 +269,31 @@ mod test_bindings {
         }
     }
 
+    #[allow(unused_variables)]
+    pub extern "C" fn dump_file_to_grir<'a>(
+        (state, ..): &CState,
+        file_path: NTOsStrPtr<'a>,
+        input_grug_file: NTStrPtr<'a>,
+        output_buffer: *mut u8,
+        output_buffer_len: usize,
+    ) -> i32 {
+        match state.dump_file_to_grir(file_path.to_osstr(), input_grug_file.to_ntstr()) {
+            Ok(string) => {
+                if string.len() + 1 >= output_buffer_len {
+                    return 1;
+                } else {
+                    unsafe { string.as_ptr().copy_to(output_buffer, string.len()) };
+                    unsafe { output_buffer.add(string.len()).write(b'\0') };
+                }
+                0
+            }
+            Err(err) => {
+                eprintln!("{}", err);
+                1
+            }
+        }
+    }
+
     pub extern "C" fn generate_file_from_json<'a>(
         _state: &CState,
         input_json: NTStrPtr<'a>,
@@ -329,6 +354,9 @@ mod test_bindings {
     #[allow(non_camel_case_types)]
     pub type dump_file_to_json_t = extern "C" fn(&CState, NTStrPtr<'_>, *mut u8, usize) -> i32;
     #[allow(non_camel_case_types)]
+    pub type dump_file_to_grir_t =
+        extern "C" fn(&CState, NTOsStrPtr<'_>, NTStrPtr<'_>, *mut u8, usize) -> i32;
+    #[allow(non_camel_case_types)]
     pub type generate_file_from_json_t =
         extern "C" fn(&CState, NTStrPtr<'_>, *mut u8, usize) -> i32;
     #[allow(non_camel_case_types)]
@@ -347,6 +375,7 @@ mod test_bindings {
         get_updated_resources: get_updated_resources_t,
         call_export_fn: call_export_fn_t,
         dump_file_to_json: dump_file_to_json_t,
+        dump_file_to_grir: dump_file_to_grir_t,
         generate_file_from_json: generate_file_from_json_t,
         game_fn_error: game_fn_error_t,
     }
@@ -363,6 +392,7 @@ mod test_bindings {
         get_updated_resources,
         call_export_fn,
         dump_file_to_json,
+        dump_file_to_grir,
         generate_file_from_json,
         game_fn_error,
     };

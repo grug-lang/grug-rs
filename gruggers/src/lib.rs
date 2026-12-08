@@ -5,6 +5,7 @@
 
 pub mod backend;
 mod frontend;
+mod grir;
 
 mod mod_api;
 pub mod serde;

@@ -242,6 +242,45 @@ pub extern "C" fn grug_compile_file(
     }
 }
 
+/// Converts a grug source buffer into the canonical typed text IR (`grir`).
+///
+/// `file_path` is relative to the mods directory, exactly like the path of
+/// [`grug_compile_file`], since the file name names the entity type whose on
+/// functions the file is checked against. The output is null terminated and
+/// its buffer follows the same length convention as `grug_to_json` in
+/// grug-tests: it must hold the output plus its null byte.
+///
+/// Returns true when the file does not compile, in which case the error is
+/// the one [`grug_get_error`] reports, and false when the IR was written.
+#[unsafe(no_mangle)]
+pub extern "C" fn grug_to_grir(
+    state: &CState,
+    file_path: NTOsStrPtr<'_>,
+    file_text: NTStrPtr<'_>,
+    output_buffer: *mut u8,
+    output_buffer_len: usize,
+) -> bool {
+    match state
+        .0
+        .dump_file_to_grir(file_path.to_osstr(), file_text.to_ntstr())
+    {
+        Ok(ir) => {
+            if ir.len() + 1 >= output_buffer_len {
+                return true;
+            }
+            unsafe {
+                ir.as_ptr().copy_to(output_buffer, ir.len());
+                output_buffer.add(ir.len()).write(b'\0');
+            }
+            false
+        }
+        Err(err) => {
+            unsafe { *state.1.get() = Some(err) };
+            true
+        }
+    }
+}
+
 /// # Safety
 /// There is no memory safety issue here.
 /// But this may cause older entities to be replaced

@@ -641,7 +641,7 @@ impl GrugState {
     }
 
     /// Merge threaded compilation and standalone compilation
-    fn compile_inner<'arena>(
+    pub(crate) fn compile_inner<'arena>(
         path: &'arena OsStr,
         file_text: &'arena NTStr,
         mods_dir_path: &'arena OsStr,
@@ -739,6 +739,27 @@ impl GrugState {
             file_path,
         };
         Ok(file)
+    }
+
+    /// Converts a grug source buffer into the canonical typed text IR.
+    ///
+    /// `path` is relative to the mods directory, exactly like the path
+    /// [`GrugState::compile_grug_file`] takes, because the file name names the
+    /// entity type its on functions are checked against.
+    pub fn dump_file_to_grir(&self, path: &OsStr, file_text: &NTStr) -> Result<String, Error> {
+        let arena = Arena::new();
+        let temp_arena = Arena::new();
+        let mut type_storage = TypeStorage::new();
+        let ast = Self::compile_inner(
+            path,
+            file_text,
+            self.mods_dir_path.as_os_str(),
+            &self.mod_api,
+            &arena,
+            &temp_arena,
+            &mut type_storage,
+        )?;
+        Ok(crate::grir::emit(&ast))
     }
 }
 
