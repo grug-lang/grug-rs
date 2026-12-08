@@ -316,6 +316,16 @@ impl<'a, 'error> ModApiContext<'a, 'error> {
             .ok_or_else(|| self.new_error("is not a string"))
     }
 
+    // A name a script writes is a grug identifier, so it has to be a shape the
+    // grammar can produce for it, or the script could never name what the file
+    // declares
+    fn check_name(&mut self, name: &str, is_valid: fn(&str) -> bool, shape: &str) -> Result<()> {
+        if is_valid(name) {
+            return Ok(());
+        }
+        Err(self.new_fmt_error(format_args!("must match {}", shape)))
+    }
+
     // gets the key and pushes the path onto self
     fn get_key<'b>(&mut self, object: &'b Object, key: &'a str) -> Result<&'b JsonValue> {
         self.push_path(JsonPathComponent::ObjectKey(key));
@@ -788,6 +798,32 @@ impl<'a> std::fmt::Display for JsonPath<'a> {
     }
 }
 
+// The names the grammar accepts, written as the patterns the schema reports.
+// A host function, method or static method is a NAME
+const NAME_SHAPE: &str = "[a-z][a-z0-9_]*";
+// An entity export function is an EXPORT_NAME
+const EXPORT_NAME_SHAPE: &str = "[a-z0-9_]+";
+// A class or entity type is a TYPE_NAME
+const TYPE_NAME_SHAPE: &str = "[A-Z][a-zA-Z0-9]*";
+
+fn is_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn is_export_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn is_type_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_uppercase()) && chars.all(|c| c.is_ascii_alphanumeric())
+}
+
 pub(crate) fn get_mod_api(mod_api_path: impl AsRef<Path>) -> Result<ModApi> {
     let mod_api_path = mod_api_path.as_ref();
     let mod_api_text = std::fs::read_to_string(mod_api_path).map_err(|err| {
@@ -1004,6 +1040,7 @@ pub(crate) fn get_mod_api_from_text(
             .iter()
             .map(|(entity_name, entity_values)| {
                 context.push_path(JsonPathComponent::ObjectKey(entity_name));
+                context.check_name(entity_name, is_type_name, TYPE_NAME_SHAPE)?;
                 let entity_name = arena.copy_str_into_nt(entity_name);
                 let JsonValue::Object(entity_values) = entity_values else {
                     return Err(context.new_error("is not an object"));
@@ -1032,6 +1069,7 @@ pub(crate) fn get_mod_api_from_text(
                         };
                         // required "name" string
                         let name = context.get_str(export_fn_values, "name")?;
+                        context.check_name(name, is_export_name, EXPORT_NAME_SHAPE)?;
                         context.pop_path();
 
                         context.pop_path();
@@ -1081,6 +1119,7 @@ pub(crate) fn get_mod_api_from_text(
                     };
                     for (method_name, method_values) in methods.iter() {
                         context.push_path(JsonPathComponent::ObjectKey(method_name));
+                        context.check_name(method_name, is_name, NAME_SHAPE)?;
                         let method_name = arena.copy_str_into_nt(method_name);
                         assoc_fns.push((
                             method_name,
@@ -1101,6 +1140,7 @@ pub(crate) fn get_mod_api_from_text(
                     };
                     for (static_method_name, static_method_values) in static_methods.iter() {
                         context.push_path(JsonPathComponent::ObjectKey(static_method_name));
+                        context.check_name(static_method_name, is_name, NAME_SHAPE)?;
                         let static_method_name = arena.copy_str_into_nt(static_method_name);
                         // A static method can't share a name with a method, since
                         // registering either one only names the type and the
@@ -1159,6 +1199,7 @@ pub(crate) fn get_mod_api_from_text(
                 if entities.contains_key(class_name) {
                     return Err(context.new_error("has already been declared as an entity"));
                 }
+                context.check_name(class_name, is_type_name, TYPE_NAME_SHAPE)?;
                 let class_name = arena.copy_str_into_nt(class_name);
                 let JsonValue::Object(class_values) = class_values else {
                     return Err(context.new_error("is not an object"));
@@ -1193,6 +1234,7 @@ pub(crate) fn get_mod_api_from_text(
                     };
                     for (method_name, method_values) in methods.iter() {
                         context.push_path(JsonPathComponent::ObjectKey(method_name));
+                        context.check_name(method_name, is_name, NAME_SHAPE)?;
                         let method_name = arena.copy_str_into_nt(method_name);
                         assoc_fns.push((
                             method_name,
@@ -1216,6 +1258,7 @@ pub(crate) fn get_mod_api_from_text(
                     };
                     for (static_method_name, static_method_values) in static_methods.iter() {
                         context.push_path(JsonPathComponent::ObjectKey(static_method_name));
+                        context.check_name(static_method_name, is_name, NAME_SHAPE)?;
                         let static_method_name = arena.copy_str_into_nt(static_method_name);
                         // A static method can't share a name with a method, since
                         // registering either one only names the type and the
@@ -1269,6 +1312,7 @@ pub(crate) fn get_mod_api_from_text(
             .iter()
             .map(|(host_fn_name, host_fn_values)| {
                 context.push_path(JsonPathComponent::ObjectKey(host_fn_name));
+                context.check_name(host_fn_name, is_name, NAME_SHAPE)?;
                 let host_fn_name = arena.copy_str_into_nt(host_fn_name);
                 let host_fn =
                     context.parse_host_fn::<true>(host_fn_values, &[], &traits, &arena)?;
@@ -1414,6 +1458,21 @@ mod tests {
         assert_eq!(
             parse_error(r#""Test": 42"#, "", ""),
             "root.classes.Test is not an object"
+        );
+    }
+
+    #[test]
+    fn static_method_name_must_be_a_name() {
+        assert_eq!(
+            parse_error(
+                r#""Math": {
+                    "description": "Foo",
+                    "static_methods": {"toDegrees": {"description": "Foo"}}
+                }"#,
+                "",
+                ""
+            ),
+            "root.classes.Math.static_methods.toDegrees must match [a-z][a-z0-9_]*"
         );
     }
 
