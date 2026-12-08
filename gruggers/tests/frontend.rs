@@ -470,11 +470,13 @@ fn a_files_mode_is_its_mods_mode() {
         state.destroy_entity(entity);
     }
 
+    // The path is the one the state reports, which uses the platform's separator
+    let sep = std::path::MAIN_SEPARATOR;
     assert_eq!(
         ran,
         [
-            ("granted/x-D.grug".to_owned(), true),
-            ("safe/x-D.grug".to_owned(), false),
+            (format!("granted{sep}x-D.grug"), true),
+            (format!("safe{sep}x-D.grug"), false),
         ]
     );
 }
