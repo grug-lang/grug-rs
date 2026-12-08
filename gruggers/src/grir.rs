@@ -29,6 +29,14 @@
 //! local function's name always starts with `_` and a host function's never
 //! does; `host` and `helper` are keywords of a definition, not of a call.
 //!
+//! A type annotation is one of `number`, `bool`, `string`, `id` and `void`,
+//! which are the runtime's storage classes rather than the names the source
+//! gave them: a class or a generic instance is an `id`, because the runtime
+//! holds it in the same slot as a custom id, and a resource or an entity
+//! string is a `string`, because the bytecode loads all three string kinds
+//! with one instruction. A call's generic arguments keep their full types,
+//! since they select which host function runs.
+//!
 //! A position (` @line:column`, both 1-based, the numbers grug's own runtime
 //! errors print) is written only when it differs from the previous
 //! instruction's, except that the first instruction of every function always
@@ -65,7 +73,7 @@ pub fn emit(ast: &GrugAst<'_>) -> String {
                 &format!(
                     "member {}: {} = {}",
                     member.name.to_str(),
-                    member.ty,
+                    storage_class(&member.ty),
                     value
                 ),
                 member.span,
@@ -91,7 +99,7 @@ pub fn emit(ast: &GrugAst<'_>) -> String {
         let parameters = emitter.parameters(helper.parameters);
         let mut header = format!("helper {}({})", helper.name.to_str(), parameters);
         if helper.return_type != Type::Void {
-            write!(header, " {}", helper.return_type).unwrap();
+            write!(header, " {}", storage_class(&helper.return_type)).unwrap();
         }
         emitter.line(&header);
         emitter.function_body(helper.body_statements);
@@ -177,7 +185,13 @@ impl<'a> Emitter<'a> {
     fn parameters(&self, parameters: &[Parameter<'_>]) -> String {
         parameters
             .iter()
-            .map(|parameter| format!("{}: {}", parameter.name.to_str(), parameter.ty))
+            .map(|parameter| {
+                format!(
+                    "{}: {}",
+                    parameter.name.to_str(),
+                    storage_class(&parameter.ty)
+                )
+            })
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -247,10 +261,7 @@ impl<'a> Emitter<'a> {
                 0 => end_label,
                 label => label,
             };
-            self.instr(
-                &format!("ifnot {} goto L{}", condition, failure_label),
-                pos,
-            );
+            self.instr(&format!("ifnot {} goto L{}", condition, failure_label), pos);
             self.statements(if_block);
             if failure_label != end_label {
                 self.instr(&format!("goto L{}", end_label), pos);
@@ -279,7 +290,7 @@ impl<'a> Emitter<'a> {
                 let value = self.expr(assignment_expr, *name_span);
                 match ty {
                     Some(ty) => self.instr(
-                        &format!("local {}: {} = {}", name.to_str(), ty, value),
+                        &format!("local {}: {} = {}", name.to_str(), storage_class(ty), value),
                         *name_span,
                     ),
                     None => self.instr(&format!("{} = {}", name.to_str(), value), *name_span),
@@ -336,7 +347,9 @@ impl<'a> Emitter<'a> {
     /// that returns nothing emits `call ...` and returns an empty string, which
     /// only a statement position can use.
     fn expr(&mut self, expr: &Expr<'_>, pos: SourceSpan) -> String {
-        let ty = *expr.result_type.expect("type propagation fills result_type");
+        let ty = *expr
+            .result_type
+            .expect("type propagation fills result_type");
         match &expr.data {
             ExprData::True => self.value(&ty, "true", pos),
             ExprData::False => self.value(&ty, "false", pos),
@@ -358,17 +371,30 @@ impl<'a> Emitter<'a> {
                     name.to_string()
                 }
             }
-            ExprData::Unary { op, expr: inner, .. } => {
+            ExprData::Unary {
+                op, expr: inner, ..
+            } => {
                 let operand = self.expr(inner, pos);
                 let operator = match op {
                     UnaryOperator::Not => "not",
                     UnaryOperator::Minus => "neg",
                 };
                 let temp = self.new_temp();
-                self.instr(&format!("{}: {} = {} {}", temp, ty, operator, operand), pos);
+                self.instr(
+                    &format!(
+                        "{}: {} = {} {}",
+                        temp,
+                        storage_class(&ty),
+                        operator,
+                        operand
+                    ),
+                    pos,
+                );
                 temp
             }
-            ExprData::Binary { op, left, right, .. } => match op {
+            ExprData::Binary {
+                op, left, right, ..
+            } => match op {
                 BinaryOperator::And => self.short_circuit(left, right, pos, true),
                 BinaryOperator::Or => self.short_circuit(left, right, pos, false),
                 _ => {
@@ -389,7 +415,14 @@ impl<'a> Emitter<'a> {
                     };
                     let temp = self.new_temp();
                     self.instr(
-                        &format!("{}: {} = {} {} {}", temp, ty, operator, left, right),
+                        &format!(
+                            "{}: {} = {} {} {}",
+                            temp,
+                            storage_class(&ty),
+                            operator,
+                            left,
+                            right
+                        ),
                         pos,
                     );
                     temp
@@ -428,7 +461,13 @@ impl<'a> Emitter<'a> {
                 } else {
                     let temp = self.new_temp();
                     self.instr(
-                        &format!("{}: {} = {}({})", temp, ty, callee, arguments),
+                        &format!(
+                            "{}: {} = {}({})",
+                            temp,
+                            storage_class(&ty),
+                            callee,
+                            arguments
+                        ),
                         *name_span,
                     );
                     temp
@@ -442,7 +481,10 @@ impl<'a> Emitter<'a> {
     /// and a member initializer both use.
     fn value(&mut self, ty: &Type<'_>, value: &str, span: SourceSpan) -> String {
         let temp = self.new_temp();
-        self.instr(&format!("{}: {} = {}", temp, ty, value), span);
+        self.instr(
+            &format!("{}: {} = {}", temp, storage_class(ty), value),
+            span,
+        );
         temp
     }
 
@@ -472,6 +514,27 @@ impl<'a> Emitter<'a> {
         self.instr(&format!("{}: bool = {}", temp, value), pos);
         self.emit_label(end);
         temp
+    }
+}
+
+/// The runtime storage class of a type.
+///
+/// The IR is written after type checking, and the runtime stores a value in
+/// one of four classes plus `void`: a float, a bool, a string and an object
+/// id. So a class or generic instance annotation is an `id`, and a resource or
+/// entity string annotation is a `string`, since the bytecode loads every
+/// string kind with one instruction.
+fn storage_class(ty: &Type<'_>) -> &'static str {
+    match ty {
+        Type::Void => "void",
+        Type::Bool => "bool",
+        Type::Number => "number",
+        Type::String => "string",
+        Type::Id { .. } => "id",
+        Type::Resource { .. } | Type::Entity { .. } => "string",
+        Type::Existential { .. } => {
+            unreachable!("type propagation resolves every existential before it fills result_type")
+        }
     }
 }
 
