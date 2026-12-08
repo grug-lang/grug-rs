@@ -25,7 +25,9 @@
 //! at `t1` for every function and for the member block, so a name is never
 //! reused across functions. Instructions are indented four spaces inside a
 //! function, labels stay in the first column, and one blank line separates two
-//! blocks.
+//! blocks. A call writes only the callee's name and its arguments, since a
+//! local function's name always starts with `_` and a host function's never
+//! does; `host` and `helper` are keywords of a definition, not of a call.
 //!
 //! A position (` @line:column`, both 1-based, the numbers grug's own runtime
 //! errors print) is written only when it differs from the previous
@@ -408,11 +410,7 @@ impl<'a> Emitter<'a> {
                 for argument in args.iter() {
                     operands.push(self.expr(argument, pos));
                 }
-                let mut callee = if ptr.is_some() {
-                    format!("host {}", name.to_str())
-                } else {
-                    format!("helper {}", name.to_str())
-                };
+                let mut callee = name.to_str().to_owned();
                 if ptr.is_some() && !generics.is_empty() {
                     callee.push('[');
                     for (i, generic) in generics.iter().enumerate() {
