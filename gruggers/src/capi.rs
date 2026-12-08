@@ -266,14 +266,8 @@ pub extern "C" fn grug_to_grir(
         .dump_file_to_grir(file_path.to_osstr(), file_text.to_ntstr())
     {
         Ok(ir) => {
-            if ir.len() + 1 >= output_buffer_len {
-                return true;
-            }
-            unsafe {
-                ir.as_ptr().copy_to(output_buffer, ir.len());
-                output_buffer.add(ir.len()).write(b'\0');
-            }
-            false
+            let mut len = output_buffer_len;
+            !write_text(output_buffer, &mut len, &ir)
         }
         Err(err) => {
             unsafe { *state.1.get() = Some(err) };

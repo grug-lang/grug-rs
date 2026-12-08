@@ -750,7 +750,7 @@ impl GrugState {
         let arena = Arena::new();
         let temp_arena = Arena::new();
         let mut type_storage = TypeStorage::new();
-        let ast = Self::compile_inner(
+        Self::compile_inner(
             path,
             file_text,
             self.mods_dir_path.as_os_str(),
@@ -758,8 +758,8 @@ impl GrugState {
             &arena,
             &temp_arena,
             &mut type_storage,
-        )?;
-        Ok(crate::grir::emit(&ast))
+        )
+        .map(|ast| crate::grir::emit(&ast))
     }
 }
 
