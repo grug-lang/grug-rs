@@ -71,6 +71,7 @@ mod test_bindings {
                         error.kind as u32 as i32,
                         error.export_fn_name,
                         error.script_path,
+                        error.error_string,
                     )
                 };
             })
@@ -411,6 +412,7 @@ mod test_bindings {
             ty: i32,
             on_fn_name: NTStrPtr<'a>,
             on_fn_path: NTOsStrPtr<'a>,
+            error_string: NTStrPtr<'a>,
         );
         #[allow(improper_ctypes)]
         pub fn grug_tests_run(

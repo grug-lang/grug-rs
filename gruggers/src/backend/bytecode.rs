@@ -732,6 +732,9 @@ impl BytecodeBackend {
             .resize(stack.rbp + locals_size as usize, Value { void: () });
         let mut i_count: usize = 1;
         loop {
+            // Kept so the time limit can name the instruction that just ran
+            // even after a jump has moved `stream` off the linear path.
+            let ins_ptr = stream;
             let ins = unsafe { *stream };
             stream = unsafe { stream.add(1) };
             match ins {
@@ -876,15 +879,20 @@ impl BytecodeBackend {
                     let offset = unsafe {
                         stream.offset_from_unsigned(instructions.stream.as_ptr().cast()) - 1
                     };
+                    let call_span = unsafe { *instructions.debug_info.get_unchecked(offset) };
                     // update the last stack frame to point at the current location
                     self.call_stack.push(StackFrame {
-                        span: unsafe { *instructions.debug_info.get_unchecked(offset) },
+                        span: call_span,
                         // SAFETY: We always push a value to the call stack before entering this function
                         ..unsafe { self.call_stack.pop().unwrap_unchecked() }
                     });
                     // push the next stack frame
                     self.call_stack.push(StackFrame {
-                        span: SourceSpan { line: 0, offset: 0 },
+                        // The callee's span starts at its call site, so an
+                        // error raised before the callee makes a call of its
+                        // own, such as the recursion check below, reports the
+                        // call that entered it instead of a sentinel.
+                        span: call_span,
                         fn_name: name.as_ntstrptr(),
                         file_path: Some(instructions.path),
                         file_text: instructions.file_text.as_ntstrptr(),
@@ -899,6 +907,7 @@ impl BytecodeBackend {
                             state,
                             RuntimeErrorKind::StackOverflow,
                             "Stack overflow, so check for accidental infinite recursion",
+                            None,
                         );
                         return None;
                     }
@@ -960,10 +969,31 @@ impl BytecodeBackend {
                 && i_count & 0xFFFFF == 0
                 && start_time.elapsed() > Duration::from_millis(ON_FN_TIME_LIMIT)
             {
+                // The instruction that just ran is the one this backend was
+                // spending its time on, so report its span. The last frame's
+                // span is the frame's last call site, which a loop or straight
+                // line code has not updated since the frame was entered.
+                let mut offset = unsafe {
+                    ins_ptr.offset_from_unsigned(instructions.stream.as_ptr().cast())
+                };
+                // Jumps and the compiler's other synthesized instructions have
+                // no span, so report the nearest earlier instruction that has
+                // one. For a `while true` loop that is its condition, whichever
+                // of the loop's instructions the check lands on, which is what
+                // keeps the reported position the same on machines that reach
+                // the limit after a different number of instructions.
+                let span = loop {
+                    let span = unsafe { *instructions.debug_info.get_unchecked(offset) };
+                    if span.line != 0 || offset == start_loc {
+                        break span;
+                    }
+                    offset -= 1;
+                };
                 self.raise_runtime_error_inner(
                     state,
                     RuntimeErrorKind::TimeLimitExceeded,
                     "Took longer than 100 milliseconds to run",
+                    Some(span),
                 );
                 return None;
             }
@@ -976,6 +1006,7 @@ impl BytecodeBackend {
         state: &GrugState,
         kind: RuntimeErrorKind,
         message: &str,
+        span: Option<SourceSpan>,
     ) {
         self.is_errorring.set(true);
         let mut arena = self.error_arenas.borrow_mut().pop().unwrap_or_default();
@@ -990,7 +1021,7 @@ impl BytecodeBackend {
             .find(|fn_name| !fn_name.to_str().starts_with("_"))
             .expect("must have at least one export function call")
             .to_str();
-        let span = last_frame.span;
+        let span = span.unwrap_or(last_frame.span);
         let script_path = call_stack
             .iter()
             .rev()
@@ -1248,7 +1279,7 @@ impl Backend for BytecodeBackend {
     }
 
     fn raise_runtime_error<GrugState: State>(&self, state: &GrugState, message: &str) {
-        self.raise_runtime_error_inner(state, RuntimeErrorKind::HostFnError, message);
+        self.raise_runtime_error_inner(state, RuntimeErrorKind::HostFnError, message, None);
     }
 }
 

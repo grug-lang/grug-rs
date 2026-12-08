@@ -100,7 +100,10 @@ impl<'a> RuntimeError<'a> {
             let mut error_string = Vec::new_in(a);
             for stack_frame in call_stack {
                 match stack_frame.file_path {
-                    Some(file_path) => {
+                    // A span whose line is 0 is the frontend's sentinel for a
+                    // node with no source position, so there is no position to
+                    // print. Host frames are printed the same way.
+                    Some(file_path) if stack_frame.span.line != 0 => {
                         writeln!(
                             error_string,
                             "    called from {} ({}:{}:{})",
@@ -111,7 +114,7 @@ impl<'a> RuntimeError<'a> {
                         )
                         .expect("Writing into a Vec can never fail");
                     }
-                    None => {
+                    _ => {
                         writeln!(
                             error_string,
                             "    called from {}",
@@ -124,8 +127,14 @@ impl<'a> RuntimeError<'a> {
             writeln!(error_string, "Runtime Error: {}", error_message)
                 .expect("Writing into a Vec can never fail");
 
-            write!(error_string, "{} $ {}\0", err_span.line, source_line)
-                .expect("Writing into a Vec can never fail");
+            if err_span.line != 0 {
+                write!(error_string, "{} $ {}\0", err_span.line, source_line)
+                    .expect("Writing into a Vec can never fail");
+            } else {
+                // There is no source line to quote, so the text ends after the
+                // message instead of printing a `0 $ ...` tail.
+                error_string.push(0);
+            }
             // SAFETY: The string is from a formatter which only outputs valid
             // utf8
             NTStr::try_from_str(unsafe { std::str::from_utf8_unchecked(error_string.leak()) })
