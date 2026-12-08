@@ -67,6 +67,7 @@ fn new_state(mods_dir: &Path) -> GrugState {
 }
 
 /// A state that rescans the mods directory often enough that a test can wait for one scan
+#[cfg(target_os = "linux")]
 fn new_state_with_poll_interval(mods_dir: &Path, interval: std::time::Duration) -> GrugState {
     let mut state = GrugInitSettings::new()
         .set_mod_api_path(MOD_API_PATH)
