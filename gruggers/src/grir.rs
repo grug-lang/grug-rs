@@ -63,6 +63,7 @@ pub fn emit(ast: &GrugAst<'_>) -> String {
         last_pos: None,
         force_pos: false,
         loops: Vec::new(),
+        reserved: HashSet::new(),
     };
 
     if !ast.members.is_empty() {
@@ -70,6 +71,7 @@ pub fn emit(ast: &GrugAst<'_>) -> String {
         emitter.temp = 1;
         emitter.label = 1;
         emitter.force_pos = true;
+        emitter.reserved = emitter.member_names.iter().map(|name| (*name).to_owned()).collect();
         for member in ast.members.iter() {
             let value = emitter.expr(&member.assignment_expr, member.span);
             emitter.instr(
@@ -87,6 +89,7 @@ pub fn emit(ast: &GrugAst<'_>) -> String {
     for on_function in ast.on_functions.iter().flatten() {
         emitter.begin_block();
         emitter.begin_function();
+        emitter.reserve(on_function.parameters, on_function.body_statements);
         let parameters = emitter.parameters(on_function.parameters);
         emitter.line(&format!(
             "export {}({})",
@@ -99,6 +102,7 @@ pub fn emit(ast: &GrugAst<'_>) -> String {
     for helper in ast.helper_functions.iter() {
         emitter.begin_block();
         emitter.begin_function();
+        emitter.reserve(helper.parameters, helper.body_statements);
         let parameters = emitter.parameters(helper.parameters);
         let mut header = format!("helper {}({})", helper.name.to_str(), parameters);
         if helper.return_type != Type::Void {
@@ -109,6 +113,29 @@ pub fn emit(ast: &GrugAst<'_>) -> String {
     }
 
     emitter.out
+}
+
+/// Inserts every name a block declares as a local, including the nested blocks' declarations.
+fn reserve_locals(statements: &[Statement<'_>], reserved: &mut HashSet<String>) {
+    for statement in statements {
+        match statement {
+            Statement::Variable {
+                name, ty: Some(_), ..
+            } => {
+                reserved.insert(name.to_str().to_owned());
+            }
+            Statement::If {
+                if_block,
+                else_block,
+                ..
+            } => {
+                reserve_locals(if_block, reserved);
+                reserve_locals(else_block, reserved);
+            }
+            Statement::While { block, .. } => reserve_locals(block, reserved),
+            _ => {}
+        }
+    }
 }
 
 struct Emitter<'a> {
@@ -124,6 +151,9 @@ struct Emitter<'a> {
     force_pos: bool,
     /// The `continue` label and then the `break` label of each enclosing loop.
     loops: Vec<(u32, u32)>,
+    /// The names a temporary of the current block must not take, because the block can read
+    /// them as a member, a parameter or a local.
+    reserved: HashSet<String>,
 }
 
 impl<'a> Emitter<'a> {
@@ -173,10 +203,27 @@ impl<'a> Emitter<'a> {
         writeln!(self.out, "L{label}:").unwrap();
     }
 
+    /// A name no other name in the block takes, because a temporary that shares a name with a
+    /// member, parameter or local cannot be told from it in the emitted text. A block with no such
+    /// name sees the same `t1`, `t2`, ... it always did.
     fn new_temp(&mut self) -> String {
-        let temp = format!("t{}", self.temp);
-        self.temp += 1;
-        temp
+        loop {
+            let temp = format!("t{}", self.temp);
+            self.temp += 1;
+            if !self.reserved.contains(temp.as_str()) {
+                return temp;
+            }
+        }
+    }
+
+    /// Reserves every name the function can read as something other than a temporary: the file's
+    /// members, its parameters and every local it declares, nested blocks included.
+    fn reserve(&mut self, parameters: &[Parameter<'_>], statements: &[Statement<'_>]) {
+        self.reserved = self.member_names.iter().map(|name| (*name).to_owned()).collect();
+        for parameter in parameters {
+            self.reserved.insert(parameter.name.to_str().to_owned());
+        }
+        reserve_locals(statements, &mut self.reserved);
     }
 
     fn new_label(&mut self) -> u32 {
