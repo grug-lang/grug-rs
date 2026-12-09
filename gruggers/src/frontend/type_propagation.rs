@@ -1486,8 +1486,11 @@ impl<'mod_api: 'arena, 'arena: 'temp, 'temp> TypePropagator<'mod_api, 'arena, 't
         // fix string
         let mut string = PathBuf::from(self.current_mod_name);
         string.push(value);
+        // The resource string is a grug path, which uses '/' on every platform,
+        // while pushing onto a PathBuf joins its parts with the platform's
+        // separator, so the rendered string is made uniform again.
         let resource_str = Box::leak(NTStr::box_from_str_in(
-            &format!("{}", string.display()),
+            &string.display().to_string().replace('\\', "/"),
             arena,
         ));
 

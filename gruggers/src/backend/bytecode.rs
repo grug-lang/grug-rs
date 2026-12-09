@@ -11,7 +11,7 @@ use crate::frontend::type_propagation::TypeListDisplay;
 use crate::nt;
 use crate::ntstring::{NTOsStrPtr, NTStr, NTStrPtr};
 use crate::shared_vec::SharedVec;
-use crate::types::{ErasedHostFn, FileId, GrugEntity, Value};
+use crate::types::{ErasedHostFn, FileId, GrugEntity, Mode, Value};
 use crate::xar::{ErasedPtr, ErasedXar};
 
 use gruggers_core::export_backend;
@@ -56,7 +56,7 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn compile(ast: &GrugAst<'a>, path: &OsStr) -> CompiledFile {
+    fn compile(ast: &GrugAst<'a>, path: &OsStr, mode: Mode) -> CompiledFile {
         let mut compiler = Compiler::new();
         let mut instructions = Instructions::new(path, ast.file_text.to_str());
 
@@ -103,6 +103,7 @@ impl<'a> Compiler<'a> {
         CompiledFile {
             instructions,
             globals_size,
+            mode,
             data: ErasedXar::new(Layout::array::<Value>(globals_size).expect("invalid layout")),
         }
     }
@@ -631,6 +632,9 @@ impl<'a> Compiler<'a> {
 struct CompiledFile {
     instructions: Instructions,
     globals_size: usize,
+    /// The mode this file's code runs in, decided when it was compiled. It is
+    /// per file: a file this one calls into runs in its own mode.
+    mode: Mode,
     data: ErasedXar,
 }
 
@@ -668,6 +672,11 @@ impl BytecodeBackend {
 
     /// # Safety:
     /// The instruction stream must be valid
+    ///
+    /// `mode` is the mode of the file the instruction stream belongs to, which
+    /// decides whether the time limit, the recursion limit and host function
+    /// errors stop the code.
+    #[expect(clippy::too_many_arguments)]
     unsafe fn run<GrugState: State>(
         &self,
         stack: &mut Stack,
@@ -676,13 +685,22 @@ impl BytecodeBackend {
         instructions: &Instructions,
         locals_size: u32,
         start_loc: usize,
+        mode: Mode,
     ) -> Option<Value> {
         let nested = self.invocation_depth.get() > 0;
         let outer_errorring = self.is_errorring.get();
         self.invocation_depth.set(self.invocation_depth.get() + 1);
         self.is_errorring.set(false);
         let ret_val = unsafe {
-            self.run_inner(stack, state, globals, instructions, locals_size, start_loc)
+            self.run_inner(
+                stack,
+                state,
+                globals,
+                instructions,
+                locals_size,
+                start_loc,
+                mode,
+            )
         };
         self.invocation_depth.set(self.invocation_depth.get() - 1);
         self.is_errorring.set(if nested {
@@ -693,6 +711,7 @@ impl BytecodeBackend {
         ret_val
     }
 
+    #[expect(clippy::too_many_arguments)]
     unsafe fn run_inner<GrugState: State>(
         &self,
         stack: &mut Stack,
@@ -701,7 +720,11 @@ impl BytecodeBackend {
         instructions: &Instructions,
         locals_size: u32,
         start_loc: usize,
+        mode: Mode,
     ) -> Option<Value> {
+        // Hoisted so the three checks below cost one compare per instruction in
+        // safe mode, and nothing in unsafe mode
+        let safe = mode.is_safe();
         let mut stream = instructions.stream[start_loc..].as_ptr().cast::<Op>();
         let start_time = Instant::now();
         stack
@@ -709,6 +732,9 @@ impl BytecodeBackend {
             .resize(stack.rbp + locals_size as usize, Value { void: () });
         let mut i_count: usize = 1;
         loop {
+            // Kept so the time limit can name the instruction that just ran
+            // even after a jump has moved `stream` off the linear path.
+            let ins_ptr = stream;
             let ins = unsafe { *stream };
             stream = unsafe { stream.add(1) };
             match ins {
@@ -853,15 +879,20 @@ impl BytecodeBackend {
                     let offset = unsafe {
                         stream.offset_from_unsigned(instructions.stream.as_ptr().cast()) - 1
                     };
+                    let call_span = unsafe { *instructions.debug_info.get_unchecked(offset) };
                     // update the last stack frame to point at the current location
                     self.call_stack.push(StackFrame {
-                        span: unsafe { *instructions.debug_info.get_unchecked(offset) },
+                        span: call_span,
                         // SAFETY: We always push a value to the call stack before entering this function
                         ..unsafe { self.call_stack.pop().unwrap_unchecked() }
                     });
                     // push the next stack frame
                     self.call_stack.push(StackFrame {
-                        span: SourceSpan { line: 0, offset: 0 },
+                        // The callee's span starts at its call site, so an
+                        // error raised before the callee makes a call of its
+                        // own, such as the recursion check below, reports the
+                        // call that entered it instead of a sentinel.
+                        span: call_span,
                         fn_name: name.as_ntstrptr(),
                         file_path: Some(instructions.path),
                         file_text: instructions.file_text.as_ntstrptr(),
@@ -871,11 +902,12 @@ impl BytecodeBackend {
                         .values
                         .resize(stack.rbp + locals_size as usize, Value { void: () });
                     stream = unsafe { instructions.stream.as_ptr().cast::<Op>().add(location) };
-                    if self.call_stack.len() >= MAX_RECURSION_LIMIT {
+                    if safe && self.call_stack.len() >= MAX_RECURSION_LIMIT {
                         self.raise_runtime_error_inner(
                             state,
                             RuntimeErrorKind::StackOverflow,
                             "Stack overflow, so check for accidental infinite recursion",
+                            None,
                         );
                         return None;
                     }
@@ -925,18 +957,43 @@ impl BytecodeBackend {
                     if has_return {
                         stack.values.push(value);
                     }
-                    if self.is_errorring.get() {
+                    // Unsafe mode keeps the error the host function reported, and
+                    // that the host's error handler was called for, but lets the
+                    // script carry on with the value the host function returned.
+                    if safe && self.is_errorring.get() {
                         return None;
                     }
                 }
             }
-            if i_count & 0xFFFFF == 0
+            if safe
+                && i_count & 0xFFFFF == 0
                 && start_time.elapsed() > Duration::from_millis(ON_FN_TIME_LIMIT)
             {
+                // The instruction that just ran is the one this backend was
+                // spending its time on, so report its span. The last frame's
+                // span is the frame's last call site, which a loop or straight
+                // line code has not updated since the frame was entered.
+                let mut offset = unsafe {
+                    ins_ptr.offset_from_unsigned(instructions.stream.as_ptr().cast())
+                };
+                // Jumps and the compiler's other synthesized instructions have
+                // no span, so report the nearest earlier instruction that has
+                // one. For a `while true` loop that is its condition, whichever
+                // of the loop's instructions the check lands on, which is what
+                // keeps the reported position the same on machines that reach
+                // the limit after a different number of instructions.
+                let span = loop {
+                    let span = unsafe { *instructions.debug_info.get_unchecked(offset) };
+                    if span.line != 0 || offset == start_loc {
+                        break span;
+                    }
+                    offset -= 1;
+                };
                 self.raise_runtime_error_inner(
                     state,
                     RuntimeErrorKind::TimeLimitExceeded,
                     "Took longer than 100 milliseconds to run",
+                    Some(span),
                 );
                 return None;
             }
@@ -949,6 +1006,7 @@ impl BytecodeBackend {
         state: &GrugState,
         kind: RuntimeErrorKind,
         message: &str,
+        span: Option<SourceSpan>,
     ) {
         self.is_errorring.set(true);
         let mut arena = self.error_arenas.borrow_mut().pop().unwrap_or_default();
@@ -963,7 +1021,7 @@ impl BytecodeBackend {
             .find(|fn_name| !fn_name.to_str().starts_with("_"))
             .expect("must have at least one export function call")
             .to_str();
-        let span = last_frame.span;
+        let span = span.unwrap_or(last_frame.span);
         let script_path = call_stack
             .iter()
             .rev()
@@ -1000,9 +1058,9 @@ impl Default for BytecodeBackend {
 
 impl Backend for BytecodeBackend {
     #[inline]
-    fn insert_file(&self, id: FileId, file: &GrugAst) {
+    fn insert_file(&self, id: FileId, file: &GrugAst, mode: Mode) {
         let path = file.file_path.to_osstr();
-        let compiled_file = Compiler::compile(file, path);
+        let compiled_file = Compiler::compile(file, path, mode);
         let mut files = self.files.borrow_mut();
         if let Some(old_file) = files.get_mut(id.0 as usize) {
             *old_file = compiled_file;
@@ -1046,7 +1104,8 @@ impl Backend for BytecodeBackend {
         });
 
         let ret_val =
-            unsafe { self.run(&mut stack, state, globals, &file.instructions, 1, 0) }.is_some();
+            unsafe { self.run(&mut stack, state, globals, &file.instructions, 1, 0, file.mode) }
+                .is_some();
 
         // Make sure that any stack frames pushed by subsequent code are
         // popped. This way code inside the run function doesn't have to worry
@@ -1135,6 +1194,7 @@ impl Backend for BytecodeBackend {
                 &file.instructions,
                 export_fn_info.locals_size,
                 export_fn_info.location,
+                file.mode,
             )
         }
         .is_some();
@@ -1203,6 +1263,7 @@ impl Backend for BytecodeBackend {
                 &file.instructions,
                 export_fn_info.locals_size,
                 export_fn_info.location,
+                file.mode,
             )
         }
         .is_some();
@@ -1218,7 +1279,7 @@ impl Backend for BytecodeBackend {
     }
 
     fn raise_runtime_error<GrugState: State>(&self, state: &GrugState, message: &str) {
-        self.raise_runtime_error_inner(state, RuntimeErrorKind::HostFnError, message);
+        self.raise_runtime_error_inner(state, RuntimeErrorKind::HostFnError, message, None);
     }
 }
 
